@@ -1,7 +1,10 @@
 from fastapi.testclient import TestClient
 import app.database as database
+import app.routers.media as media_router
 from app.config import settings
 from app.main import app
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"frameforge-test-image"
 
 def client_for(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
@@ -22,25 +25,36 @@ def test_project_crud_and_missing_project(tmp_path, monkeypatch):
         assert client.delete("/api/projects/" + project_id).status_code == 204
         assert client.get("/api/projects/" + project_id).status_code == 404
 
-def test_deleting_project_removes_uploaded_media(tmp_path, monkeypatch):
+def test_upload_stream_and_delete_media_lifecycle(tmp_path, monkeypatch):
     with client_for(tmp_path, monkeypatch) as client:
         project = client.post("/api/projects", json={"name": "Media project"}).json()
         project_id = project["id"]
-        upload = client.post(
-            "/api/projects/" + project_id + "/media",
-            files={"file": ("sample.png", b"fake-image-data", "image/png")},
-        )
+        upload = client.post("/api/projects/" + project_id + "/media", files={"file": ("sample.png", PNG, "image/png")})
         assert upload.status_code == 201
+        media_id = upload.json()["id"]
         media_folder = tmp_path / "media" / project_id
         assert any(media_folder.iterdir())
+        streamed = client.get("/api/projects/" + project_id + "/media/" + media_id + "/content")
+        assert streamed.status_code == 200
+        assert streamed.content == PNG
+        assert streamed.headers["content-type"].startswith("image/png")
         assert client.delete("/api/projects/" + project_id).status_code == 204
         assert not media_folder.exists()
 
-def test_media_upload_rejects_unsupported_type(tmp_path, monkeypatch):
+def test_upload_rejects_unsupported_or_mismatched_content(tmp_path, monkeypatch):
     with client_for(tmp_path, monkeypatch) as client:
         project = client.post("/api/projects", json={"name": "Media project"}).json()
-        response = client.post(
-            "/api/projects/" + project["id"] + "/media",
-            files={"file": ("notes.txt", b"not media", "text/plain")},
-        )
-        assert response.status_code == 415
+        url = "/api/projects/" + project["id"] + "/media"
+        unsupported = client.post(url, files={"file": ("notes.txt", b"not media", "text/plain")})
+        assert unsupported.status_code == 415
+        mismatch = client.post(url, files={"file": ("sample.png", PNG, "video/mp4")})
+        assert mismatch.status_code == 415
+
+def test_probe_returns_clear_error_when_ffprobe_missing(tmp_path, monkeypatch):
+    with client_for(tmp_path, monkeypatch) as client:
+        project = client.post("/api/projects", json={"name": "Probe project"}).json()
+        upload = client.post("/api/projects/" + project["id"] + "/media", files={"file": ("sample.png", PNG, "image/png")})
+        media_id = upload.json()["id"]
+        monkeypatch.setattr(media_router.shutil, "which", lambda name: None)
+        response = client.get("/api/projects/" + project["id"] + "/media/" + media_id + "/probe")
+        assert response.status_code == 503
