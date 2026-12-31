@@ -1,7 +1,10 @@
 import json
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, status
+from app.config import settings
 from app.database import connection
 from app.schemas import ProjectCreate, ProjectUpdate
 
@@ -58,3 +61,7 @@ def delete_project(project_id: str):
         cursor = db.execute("DELETE FROM projects WHERE id=?", (project_id,))
     if cursor.rowcount == 0:
         raise HTTPException(404, "Project not found")
+    media_root = (settings.data_dir / "media").resolve()
+    project_media = (media_root / project_id).resolve()
+    if project_media.parent == media_root and project_media.exists():
+        shutil.rmtree(project_media)
